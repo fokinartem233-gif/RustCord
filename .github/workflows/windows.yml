@@ -1,7 +1,7 @@
 # Builds and tests RustCord on Windows on GitHub's machines, the way the
 # README's Quick Start builds it from source, so a change that breaks the
-# Windows build shows up on its pull request. It builds the installer too,
-# with build-installer.cmd, but keeps nothing: the releases' installer is
+# Windows build shows up on its pull request. The installer and its checksum
+# are uploaded as a short-lived Actions artifact; release installers are still
 # built and published from the maintainer's PC.
 name: Windows build
 
@@ -42,6 +42,17 @@ jobs:
         # RustCord, the uninstaller and the setup program, in release mode.
         shell: cmd
         run: build-installer.cmd
+
+      - name: Save the Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustcord-windows-installer
+          path: |
+            dist/RustCordSetup-*.exe
+            dist/RustCordSetup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Test
         run: cargo test --locked --workspace
