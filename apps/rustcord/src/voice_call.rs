@@ -528,7 +528,7 @@ impl VoiceUi {
 
     /// Saved preferences, applied to the voice engine at once.
     pub fn load() -> Self {
-        let mut prefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut prefs: VoicePrefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         let migrate_toggle_defaults = !prefs.voice_toggle_defaults_initialized;
         if migrate_toggle_defaults {
             // Preserve any shortcuts already chosen by the user; fill only
