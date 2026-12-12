@@ -1,7 +1,7 @@
 # Builds and tests RustCord on Windows on GitHub's machines, the way the
 # README's Quick Start builds it from source, so a change that breaks the
-# Windows build shows up on its pull request. It builds the installer too,
-# with build-installer.cmd, but keeps nothing: the releases' installer is
+# Windows build shows up on its pull request. The installer and its checksum
+# are uploaded as a short-lived Actions artifact; release installers are still
 # built and published from the maintainer's PC.
 name: Windows build
 
@@ -41,7 +41,33 @@ jobs:
       - name: Build the installer
         # RustCord, the uninstaller and the setup program, in release mode.
         shell: cmd
-        run: build-installer.cmd
+        run: |
+          call build-installer.cmd > windows-build.log 2>&1
+          set "BUILD_EXIT=%ERRORLEVEL%"
+          type windows-build.log
+          if not "%BUILD_EXIT%"=="0" exit /b %BUILD_EXIT%
+
+      - name: Show installer build diagnostics
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path windows-build.log) {
+            $lines = Get-Content windows-build.log -Tail 60
+            $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Installer build diagnostics::$message"
+            Add-Content $env:GITHUB_STEP_SUMMARY ("## Installer build diagnostics`n````text`n" + ($lines -join "`n") + "`n````")
+          }
+
+      - name: Save the Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustcord-windows-installer
+          path: |
+            dist/RustCordSetup-*.exe
+            dist/RustCordSetup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Test
         run: cargo test --locked --workspace

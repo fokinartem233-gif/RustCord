@@ -112,8 +112,8 @@ pub struct Hitbox {
 
 /// The lock shortcut being pressed right now (for recording it): a key held
 /// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers).
-/// Windows hands a registered shortcut to RustCord only, so a key that types
-/// on its own can't be one.
+/// Ordinary keys require a modifier so they aren't triggered by typing; the
+/// dedicated paging keys and function keys can be used alone.
 pub fn combo_pressed() -> Option<(u32, u32)> {
     use crate::hotkey::pressed;
     let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
@@ -125,7 +125,10 @@ pub fn combo_pressed() -> Option<(u32, u32)> {
 /// `key` with `mods`, if that makes a shortcut (see [`combo_pressed`]).
 fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
     let f_key = (0x70..=0x87).contains(&key);
-    (mods != 0 || f_key).then_some((key, mods))
+    // Dedicated paging keys are safe standalone voice toggles; unlike a letter
+    // key they don't type into chat while the shortcut is globally observed.
+    let dedicated_toggle = matches!(key, 0x21 | 0x22);
+    (mods != 0 || f_key || dedicated_toggle).then_some((key, mods))
 }
 
 /// The keys of a shortcut, one keycap each ("SHIFT", "`").
@@ -1382,9 +1385,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcuts_need_a_modifier_unless_an_f_key() {
+    fn shortcuts_need_a_modifier_unless_an_f_or_paging_key() {
         assert_eq!(combo(0xc0, MOD_SHIFT), Some((0xc0, MOD_SHIFT)));
         assert_eq!(combo(0x78, 0), Some((0x78, 0)));
+        assert_eq!(combo(0x21, 0), Some((0x21, 0)));
+        assert_eq!(combo(0x22, 0), Some((0x22, 0)));
         // A letter or Space alone would be taken from every app.
         assert_eq!(combo(0x41, 0), None);
         assert_eq!(combo(0x20, 0), None);

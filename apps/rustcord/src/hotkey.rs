@@ -1,19 +1,23 @@
 //! Keys read system-wide (also while RustCord isn't the focused window):
 //! Push-to-Talk's shortcut, and the Toggle Mute / Toggle Deafen keybinds.
-//! Windows only; elsewhere nothing is ever pressed.
-//!
-//! One small thread looks at the keys (GetAsyncKeyState, which only reads
-//! them: every app still gets them, as with Discord's keybinds). While Push
-//! to Talk is on it looks every 8 ms and tells the voice engine whether to
-//! send; with only a toggle keybind set, every 20 ms. With neither, it is
-//! parked until one is set.
+//! One small thread looks at the keys without grabbing them (every app still
+//! gets key presses, as with Discord's keybinds). Windows uses
+//! GetAsyncKeyState; Linux uses XQueryKeymap in X11 (Wayland doesn't expose
+//! global key state). While Push to Talk is on it looks every 8 ms and tells
+//! the voice engine whether to send; with only a toggle keybind set, every 20
+//! ms. With neither, Windows parks the thread; Linux keeps its key snapshot
+//! current so a new shortcut can be recorded.
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
+/// The Push-to-Talk key (stored as a Windows-style virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
+/// On Linux/X11, the watcher refreshes this snapshot from XQueryKeymap. It
+/// deliberately reads rather than grabs keys, so other apps still receive them.
+#[cfg(target_os = "linux")]
+static LINUX_KEYS: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
 /// The key thread, once started (`None` if it couldn't start).
 static WATCHER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
@@ -44,6 +48,10 @@ static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 /// Lets a toggle keybind wake RustCord's window (called once at start).
 pub fn install(ctx: &eframe::egui::Context) {
     let _ = CTX.set(ctx.clone());
+    // Linux needs a snapshot even while the user is recording a shortcut and
+    // no bind is active yet. Keep the lightweight X11 key-state poller alive.
+    #[cfg(target_os = "linux")]
+    wake_watcher();
 }
 
 /// The toggle keybinds pressed since the last call: (mute, deafen).
@@ -55,7 +63,7 @@ pub fn take_toggles() -> (bool, bool) {
 /// System → Custom Keybinds: the Toggle Mute and Toggle Deafen shortcuts, as
 /// (virtual key, `overlay::MOD_*` modifier bits); `None` for one not set.
 /// Cheap when nothing changed (it's called with every settings change).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn set_toggle_keys(mute: Option<(u32, u32)>, deafen: Option<(u32, u32)>) {
     let pack = |combo: Option<(u32, u32)>| combo.map_or(0, |(key, mods)| (key & 0xffff) | mods << 16);
     let mut changed = false;
@@ -67,7 +75,7 @@ pub fn set_toggle_keys(mute: Option<(u32, u32)>, deafen: Option<(u32, u32)>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_toggle_keys(_: Option<(u32, u32)>, _: Option<(u32, u32)>) {}
 
 /// The toggle keybinds as (which, (key, modifiers)) while set.
@@ -80,13 +88,13 @@ fn toggle_keys() -> [(Toggle, Option<(u32, u32)>); 2] {
 }
 
 /// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn held_modifiers() -> u32 {
     use crate::overlay::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
     [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn held_modifiers() -> u32 {
     0
 }
@@ -104,7 +112,12 @@ pub fn pressed(vk: u32) -> bool {
     vk != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn pressed(vk: u32) -> bool {
+    LINUX_KEYS.get(vk as usize).is_some_and(|down| down.load(Ordering::Acquire) != 0)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pressed(_: u32) -> bool {
     false
 }
@@ -212,23 +225,145 @@ fn wake_watcher() {
     }
 }
 
+/// Translate the active X11 keyboard map into the virtual-key values used by
+/// the settings and persisted voice preferences. The mapping is built once;
+/// the key-state snapshot itself is refreshed by the watcher.
+#[cfg(target_os = "linux")]
+fn linux_key_map<C: x11rb::connection::Connection>(conn: &C) -> Result<Vec<(u8, u32)>, String> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let setup = conn.setup();
+    let count = setup.max_keycode.saturating_sub(setup.min_keycode).saturating_add(1);
+    let reply = conn
+        .get_keyboard_mapping(setup.min_keycode, count)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
+    let per_key = usize::from(reply.keysyms_per_keycode);
+    Ok(reply
+        .keysyms
+        .chunks(per_key.max(1))
+        .enumerate()
+        .filter_map(|(i, syms)| {
+            let keycode = setup.min_keycode.saturating_add(i as u8);
+            syms.iter().find_map(|sym| keysym_to_vk(*sym)).map(|vk| (keycode, vk))
+        })
+        .collect())
+}
+
+#[cfg(target_os = "linux")]
+fn keysym_to_vk(sym: u32) -> Option<u32> {
+    Some(match sym {
+        0x08 => 0x08, // Backspace
+        0x09 => 0x09, // Tab
+        0x0d => 0x0d, // Enter
+        0x13 => 0x13, // Pause
+        0x14 => 0x14, // Caps Lock
+        0x1b => 0x1b, // Escape
+        0x20 => 0x20, // Space
+        0x30..=0x39 => sym,
+        0x41..=0x5a => sym,
+        0x61..=0x7a => sym - 0x20,
+        0x3b => 0xba, // ;
+        0x3d => 0xbb, // =
+        0x2c => 0xbc, // ,
+        0x2d => 0xbd, // -
+        0x2e => 0xbe, // .
+        0x2f => 0xbf, // /
+        0x60 => 0xc0, // `
+        0x5b => 0xdb, // [
+        0x5c => 0xdc, // \\
+        0x5d => 0xdd, // ]
+        0x27 => 0xde, // '
+        0xff08 => 0x08,
+        0xff09 => 0x09,
+        0xff0d => 0x0d,
+        0xff13 => 0x13,
+        0xff14 => 0x14,
+        0xff1b => 0x1b,
+        0xff50 => 0x24,
+        0xff51 => 0x25,
+        0xff52 => 0x26,
+        0xff53 => 0x27,
+        0xff54 => 0x28,
+        0xff55 => 0x21,
+        0xff56 => 0x22,
+        0xff57 => 0x23,
+        0xff63 => 0x2d,
+        0xffff => 0x2e,
+        0xffbe..=0xffc9 => 0x70 + (sym - 0xffbe),
+        0xffb0..=0xffb9 => 0x60 + (sym - 0xffb0),
+        0xffaa => 0x6a,
+        0xffab => 0x6b,
+        0xffad => 0x6d,
+        0xffae => 0x6e,
+        0xffaf => 0x6f,
+        0xffe1 | 0xffe2 => 0x10,
+        0xffe3 | 0xffe4 => 0x11,
+        0xffe9 | 0xffea => 0x12,
+        _ => return None,
+    })
+}
+
+/// Refresh key state without grabbing it: key presses continue to reach the
+/// focused application, while this process can react when hidden in the tray.
+#[cfg(target_os = "linux")]
+fn refresh_linux_keys<C: x11rb::connection::Connection>(conn: &C, map: &[(u8, u32)]) -> Result<(), String> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    let state = conn.query_keymap().map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+    for key in &LINUX_KEYS {
+        key.store(0, Ordering::Release);
+    }
+    for &(keycode, vk) in map {
+        let i = usize::from(keycode);
+        if state.keys.get(i / 8).is_some_and(|byte| *byte & (1u8 << (i % 8)) != 0) {
+            if let Some(key) = LINUX_KEYS.get(vk as usize) {
+                key.store(1, Ordering::Release);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The key thread: Push to Talk's key held or not, and toggle keybinds
 /// pressed. A toggle counts once per press, when its key goes down while
 /// exactly its modifiers are held (holding it doesn't repeat).
 fn watch() {
+    #[cfg(target_os = "linux")]
+    let x11 = x11rb::connect(None)
+        .map_err(|e| format!("couldn't connect to X11: {e}"))
+        .and_then(|(conn, _)| linux_key_map(&conn).map(|map| (conn, map)));
+    #[cfg(target_os = "linux")]
+    if let Err(e) = &x11 {
+        log::warn!("global keybinds: {e}; they need an X11 session");
+    }
     let mut released_at: Option<Instant> = None;
     let mut sending = false;
     // Toggle keys that were down at the last look ([`Toggle::bit`]s).
     let mut down = 0u8;
     loop {
+        #[cfg(target_os = "linux")]
+        if let Ok((conn, map)) = &x11 {
+            if let Err(e) = refresh_linux_keys(conn, map) {
+                log::debug!("global keybind poll failed: {e}");
+            }
+        }
         let ptt = PTT_KEY.load(Ordering::Acquire);
         let toggles = toggle_keys();
         if ptt == 0 && toggles.iter().all(|(_, combo)| combo.is_none()) {
             (sending, released_at, down) = (false, None, 0);
-            // (Unparked by set_push_to_talk / set_toggle_keys; a wake-up with
-            // nothing set just parks again.)
-            std::thread::park();
-            continue;
+            // Linux also polls while no bind is configured: the settings UI
+            // uses the same key snapshot to record the first shortcut.
+            #[cfg(target_os = "linux")]
+            {
+                std::thread::sleep(TOGGLE_POLL);
+                continue;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                // Unparked by set_push_to_talk / set_toggle_keys.
+                std::thread::park();
+                continue;
+            }
         }
         if ptt == 0 {
             sending = false;
@@ -281,6 +416,26 @@ fn toggle_hits(toggles: [(Toggle, Option<(u32, u32)>); 2], down: &mut u8, key_do
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_keysyms_use_the_same_codes_as_saved_shortcuts() {
+        assert_eq!(keysym_to_vk(u32::from(b'a')), Some(0x41));
+        assert_eq!(keysym_to_vk(0xffbe), Some(0x70)); // F1
+        assert_eq!(keysym_to_vk(0xff53), Some(0x27)); // Right arrow
+        assert_eq!(keysym_to_vk(0xffe1), Some(0x10)); // Shift
+        assert_eq!(keysym_to_vk(0xffe9), Some(0x12)); // Alt
+    }
+
+    #[test]
+    fn unmodified_page_keys_can_toggle_voice_state() {
+        let keys = [(Toggle::Mute, Some((0x21, 0))), (Toggle::Deafen, Some((0x22, 0)))];
+        let mut down = 0;
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x21, || 0), Toggle::Mute.bit());
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x21, || 0), 0);
+        assert_eq!(toggle_hits(keys, &mut down, |_| false, || 0), 0);
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x22, || 0), Toggle::Deafen.bit());
+    }
 
     #[test]
     fn a_toggle_counts_once_per_press_and_only_with_its_modifiers() {
