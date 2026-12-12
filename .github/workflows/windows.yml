@@ -41,7 +41,22 @@ jobs:
       - name: Build the installer
         # RustCord, the uninstaller and the setup program, in release mode.
         shell: cmd
-        run: build-installer.cmd
+        run: |
+          call build-installer.cmd > windows-build.log 2>&1
+          set "BUILD_EXIT=%ERRORLEVEL%"
+          type windows-build.log
+          if not "%BUILD_EXIT%"=="0" exit /b %BUILD_EXIT%
+
+      - name: Show installer build diagnostics
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path windows-build.log) {
+            $lines = Get-Content windows-build.log -Tail 60
+            $message = ($lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Installer build diagnostics::$message"
+            Add-Content $env:GITHUB_STEP_SUMMARY ("## Installer build diagnostics`n````text`n" + ($lines -join "`n") + "`n````")
+          }
 
       - name: Save the Windows installer
         uses: actions/upload-artifact@v7
