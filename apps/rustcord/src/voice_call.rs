@@ -280,13 +280,17 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
-    /// System > Custom Keybinds: Toggle Mute and Toggle Deafen (Windows), a
-    /// virtual key with `overlay::MOD_*` modifier bits, as recorded by
-    /// `overlay::combo_pressed`; key 0: not set.
+    /// System > Custom Keybinds: Toggle Mute and Toggle Deafen, stored as
+    /// virtual keys with `overlay::MOD_*` modifier bits. Page Up / Page Down
+    /// are the defaults; key 0 means not set.
     pub toggle_mute_key: u32,
     pub toggle_mute_mods: u32,
     pub toggle_deafen_key: u32,
     pub toggle_deafen_mods: u32,
+    /// One-time migration for older voice.json files that predate the default
+    /// Page Up / Page Down voice toggles. Missing in old files means `false`.
+    #[serde(default)]
+    pub voice_toggle_defaults_initialized: bool,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
@@ -355,10 +359,12 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
-            toggle_mute_key: 0,
+            // Page Up toggles the microphone; Page Down toggles voice output.
+            toggle_mute_key: 0x21,
             toggle_mute_mods: 0,
-            toggle_deafen_key: 0,
+            toggle_deafen_key: 0x22,
             toggle_deafen_mods: 0,
+            voice_toggle_defaults_initialized: true,
             custom_profile: false,
             camera_device: None,
             camera_device_name: None,
@@ -400,6 +406,7 @@ impl VoicePrefs {
         self.toggle_mute_mods = old.toggle_mute_mods;
         self.toggle_deafen_key = old.toggle_deafen_key;
         self.toggle_deafen_mods = old.toggle_deafen_mods;
+        self.voice_toggle_defaults_initialized = old.voice_toggle_defaults_initialized;
     }
 
     /// A toggle keybind as (key, modifiers), `None` while not set.
@@ -418,6 +425,7 @@ impl VoicePrefs {
             crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods) = (key, mods),
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods) = (key, mods),
         }
+        self.voice_toggle_defaults_initialized = true;
     }
 
     /// A toggle keybind on the Push to Talk key (with or without modifiers):
@@ -520,9 +528,23 @@ impl VoiceUi {
 
     /// Saved preferences, applied to the voice engine at once.
     pub fn load() -> Self {
-        let prefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut prefs = Self::path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let migrate_toggle_defaults = !prefs.voice_toggle_defaults_initialized;
+        if migrate_toggle_defaults {
+            // Preserve any shortcuts already chosen by the user; fill only
+            // unset slots with the new global defaults, once.
+            if prefs.toggle_mute_key == 0 {
+                prefs.toggle_mute_key = 0x21;
+                prefs.toggle_mute_mods = 0;
+            }
+            if prefs.toggle_deafen_key == 0 {
+                prefs.toggle_deafen_key = 0x22;
+                prefs.toggle_deafen_mods = 0;
+            }
+            prefs.voice_toggle_defaults_initialized = true;
+        }
         let ui = Self { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
-        ui.apply();
+        if migrate_toggle_defaults { ui.changed(); } else { ui.apply(); }
         ui
     }
 
@@ -1992,6 +2014,13 @@ mod tests {
         assert!(!permanent_failure("Discord voice connection closed; rejoin the call"));
         assert!(explain_failure("Required DAVE version 1 encryption was not negotiated").contains("end-to-end"));
         assert_eq!(explain_failure("Voice UDP send failed"), "Voice UDP send failed");
+    }
+
+    #[test]
+    fn page_up_and_page_down_are_default_voice_toggle_keys() {
+        let p = VoicePrefs::default();
+        assert_eq!(p.toggle_key(crate::hotkey::Toggle::Mute), Some((0x21, 0)));
+        assert_eq!(p.toggle_key(crate::hotkey::Toggle::Deafen), Some((0x22, 0)));
     }
 
     #[test]

@@ -3314,9 +3314,9 @@ impl RustCord {
         self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
     }
 
-    /// Custom Keybinds' Toggle Mute or Toggle Deafen: a combination, recorded
-    /// like the overlay's lock shortcut (a key on its own would toggle whenever
-    /// it's typed), and watched while set (`hotkey.rs`).
+    /// Custom Keybinds' Toggle Mute or Toggle Deafen: a combination recorded
+    /// like the overlay's lock shortcut; Page Up, Page Down and F keys can also
+    /// be bound alone. Watched globally while set (`hotkey.rs`).
     #[cfg(any(windows, target_os = "linux"))]
     fn toggle_keybind_row(&mut self, ui: &mut Ui, t: &Theme, which: crate::hotkey::Toggle) {
         use crate::hotkey::Toggle;
@@ -3357,7 +3357,7 @@ impl RustCord {
             });
         });
         if recording {
-            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key.");
+            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press Page Up, Page Down or an F key.");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             let other = match which {
                 Toggle::Mute => Toggle::Deafen,

@@ -428,6 +428,16 @@ mod tests {
     }
 
     #[test]
+    fn unmodified_page_keys_can_toggle_voice_state() {
+        let keys = [(Toggle::Mute, Some((0x21, 0))), (Toggle::Deafen, Some((0x22, 0)))];
+        let mut down = 0;
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x21, || 0), Toggle::Mute.bit());
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x21, || 0), 0);
+        assert_eq!(toggle_hits(keys, &mut down, |_| false, || 0), 0);
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == 0x22, || 0), Toggle::Deafen.bit());
+    }
+
+    #[test]
     fn a_toggle_counts_once_per_press_and_only_with_its_modifiers() {
         // Toggle Mute on Shift+M (0x4d), Toggle Deafen not set.
         let keys = [(Toggle::Mute, Some((0x4d, 4))), (Toggle::Deafen, None)];
