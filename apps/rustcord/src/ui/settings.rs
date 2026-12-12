@@ -2862,11 +2862,14 @@ impl RustCord {
             self.voice_ui.changed();
         }
         self.ptt_shortcut_row(ui, t);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Mute);
             self.toggle_keybind_row(ui, t, crate::hotkey::Toggle::Deafen);
+            #[cfg(windows)]
             note(ui, t, "These shortcuts work in any app.");
+            #[cfg(target_os = "linux")]
+            note(ui, t, "On Linux, global keybinds require an X11 session; Wayland does not allow global key monitoring.");
         }
 
         section(ui, t, general + 1, "Default Keybinds");
@@ -3311,10 +3314,10 @@ impl RustCord {
         self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
     }
 
-    /// Custom Keybinds' Toggle Mute or Toggle Deafen (Windows): a combination,
-    /// recorded like the overlay's lock shortcut (a key on its own would toggle
-    /// whenever it's typed), and watched while it is set (`hotkey.rs`).
-    #[cfg(windows)]
+    /// Custom Keybinds' Toggle Mute or Toggle Deafen: a combination, recorded
+    /// like the overlay's lock shortcut (a key on its own would toggle whenever
+    /// it's typed), and watched while set (`hotkey.rs`).
+    #[cfg(any(windows, target_os = "linux"))]
     fn toggle_keybind_row(&mut self, ui: &mut Ui, t: &Theme, which: crate::hotkey::Toggle) {
         use crate::hotkey::Toggle;
         let rec_id = egui::Id::new(TOGGLE_RECORDING);

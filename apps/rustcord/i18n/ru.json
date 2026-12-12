@@ -1778,6 +1778,7 @@
   "Microphone": "Микрофон",
   "Microphone Volume": "Громкость микрофона",
   "Middle Mouse": "Средняя кнопка мыши",
+  "On Linux, global keybinds require an X11 session; Wayland does not allow global key monitoring.": "В Linux глобальные сочетания клавиш работают в сеансе X11; Wayland не разрешает отслеживать клавиши во всех приложениях.",
   "Midnight Blurple": "Полуночный синелетовый",
   "Minimize": "Свернуть",
   "Minimize RustCord to System Tray": "Сворачивать RustCord в область уведомлений",

@@ -62,6 +62,7 @@
   "Monitor messages, Forum posts and threads for potentially spammy content or activity. (Support for English only)": "Monitor messages, Forum posts, and threads for potentially spammy content or activity. (Support for English only)",
   "New Message in the channel I'm currently reading": "New Message in the channel I’m currently reading",
   "No activity shared yet – drop them a friendly hello to start chatting": "No activity shared yet - drop them a friendly hello to start chatting",
+  "On Linux, global keybinds require an X11 session; Wayland does not allow global key monitoring.": "On Linux, global keybinds require an X11 session; Wayland does not allow global key monitoring.",
   "Or send a server invite link to a friend": "Or, send a server invite link to a friend",
   "Play animated emojis": "Play animated emoji",
   "Please confirm you're not a robot.": "Please confirm you’re not a robot.",
